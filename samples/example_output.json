@@ -1,0 +1,64 @@
+{
+  "success": true,
+  "summary": {
+    "topics": [
+      {
+        "topic": "Q4 Budget Review",
+        "evidence": "Sarah: Good afternoon everyone. Let's start with our Q4 budget review."
+      },
+      {
+        "topic": "Team Expansion",
+        "evidence": "Mike: Moving forward, we need to discuss team expansion."
+      },
+      {
+        "topic": "Product Roadmap",
+        "evidence": "Mike: Great. Now let's talk about the product roadmap."
+      }
+    ],
+    "decisions": [
+      {
+        "decision": "Approve Q4 budget of $500,000",
+        "evidence": "Mike: I agree. Let's approve the Q4 budget of $500,000.",
+        "context": null,
+        "confidence": "high"
+      },
+      {
+        "decision": "Proceed with cloud migration in Q1 2025",
+        "evidence": "John: That's correct. We decided to proceed with the cloud migration in Q1 2025.",
+        "context": "Discussed during budget review",
+        "confidence": "high"
+      },
+      {
+        "decision": "Hire 3 more engineers",
+        "evidence": "Sarah: Yes, we decided we need to hire 3 more engineers.",
+        "context": null,
+        "confidence": "high"
+      }
+    ],
+    "action_items": [
+      {
+        "description": "Finalize hiring plan for engineering team",
+        "owner": "Sarah Chen",
+        "due_date": "2024-12-20",
+        "evidence": "John: Sarah, can you finalize the hiring plan for the engineering team? We need this by December 20th.",
+        "confidence": "high"
+      },
+      {
+        "description": "Send migration document",
+        "owner": "Mike Johnson",
+        "due_date": null,
+        "evidence": "Mike: I'll send it to you by end of week.",
+        "confidence": "high"
+      },
+      {
+        "description": "Send calendar invites for follow-up meeting",
+        "owner": "Sarah Chen",
+        "due_date": null,
+        "evidence": "Sarah: I'll send out calendar invites for next week.",
+        "confidence": "high"
+      }
+    ]
+  },
+  "processing_time_ms": 5600.0
+}
+
