@@ -35,6 +35,14 @@ class ActionItem(BaseModel):
         None,
         description="Explanation of why this was extracted (e.g., 'Direct request: can you')"
     )
+    chunk_id: Optional[str] = Field(
+        None,
+        description="RAG chunk ID where evidence was found (for traceability)"
+    )
+    speaker: Optional[str] = Field(
+        None,
+        description="Speaker who made this statement (from RAG chunk metadata)"
+    )
     
     @field_validator('owner', mode='before')
     @classmethod
@@ -86,6 +94,14 @@ class Decision(BaseModel):
         None,
         description="Explanation of why this was extracted (e.g., 'Explicit decision phrase: we decided')"
     )
+    chunk_id: Optional[str] = Field(
+        None,
+        description="RAG chunk ID where evidence was found (for traceability)"
+    )
+    speaker: Optional[str] = Field(
+        None,
+        description="Speaker who made this statement (from RAG chunk metadata)"
+    )
     
     @field_validator('confidence')
     @classmethod
@@ -116,6 +132,14 @@ class DeferredItem(BaseModel):
     item: str = Field(..., description="The item that was deferred or not decided")
     evidence: str = Field(..., description="Exact sentence(s) from transcript showing deferral or lack of decision")
     reason: Optional[str] = Field(None, description="Reason for deferral if mentioned")
+    chunk_id: Optional[str] = Field(
+        None,
+        description="RAG chunk ID where evidence was found (for traceability)"
+    )
+    speaker: Optional[str] = Field(
+        None,
+        description="Speaker who made this statement (from RAG chunk metadata)"
+    )
     
     @field_validator('evidence')
     @classmethod
@@ -147,6 +171,14 @@ class Topic(BaseModel):
         description="Short bullet list of specific points discussed under this theme"
     )
     evidence: Optional[str] = Field(None, description="Sentence(s) from transcript mentioning this topic")
+    chunk_id: Optional[str] = Field(
+        None,
+        description="RAG chunk ID where evidence was found (for traceability)"
+    )
+    speaker: Optional[str] = Field(
+        None,
+        description="Speaker who made this statement (from RAG chunk metadata)"
+    )
     
     class Config:
         json_schema_extra = {
@@ -212,6 +244,10 @@ class MeetingInput(BaseModel):
     """Input model for meeting transcript/notes."""
     transcript: str = Field(..., description="Raw meeting transcript or notes", min_length=10)
     meeting_id: Optional[str] = Field(None, description="Optional meeting identifier for RAG context")
+    use_rag: bool = Field(
+        default=False,
+        description="Enable RAG for evidence retrieval and grounding (optional, disabled by default)"
+    )
     
     class Config:
         json_schema_extra = {
@@ -234,3 +270,7 @@ class RegenerateSectionRequest(BaseModel):
     """Request model for regenerating a specific section."""
     transcript: str = Field(..., description="Meeting transcript", min_length=10)
     section: str = Field(..., description="Section to regenerate: topics, decisions, or action_items")
+    use_rag: bool = Field(
+        default=False,
+        description="Enable RAG for evidence retrieval and grounding (optional, disabled by default)"
+    )

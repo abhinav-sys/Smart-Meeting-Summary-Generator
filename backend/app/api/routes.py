@@ -56,9 +56,10 @@ async def summarize_meeting(input_data: MeetingInput) -> SummaryResponse:
     - Evidence-based extraction (prevents hallucinations)
     - Independent section regeneration
     - Better error isolation
+    - Optional RAG for evidence retrieval and grounding
     
     Args:
-        input_data: MeetingInput containing transcript and optional meeting_id
+        input_data: MeetingInput containing transcript, optional meeting_id, and use_rag flag
         
     Returns:
         SummaryResponse with extracted summary (all sections include evidence)
@@ -77,8 +78,9 @@ async def summarize_meeting(input_data: MeetingInput) -> SummaryResponse:
     try:
         # Extract summary using modular extractors
         # Each section is extracted independently with evidence validation
+        # RAG is optional and can be enabled via use_rag flag
         service = get_ai_service()
-        summary = service.extract_summary(input_data.transcript)
+        summary = service.extract_summary(input_data.transcript, use_rag=input_data.use_rag)
         
         processing_time = (time.time() - start_time) * 1000
         
@@ -97,18 +99,54 @@ async def summarize_meeting(input_data: MeetingInput) -> SummaryResponse:
         )
     except RuntimeError as e:
         # AI service errors (e.g., API key issues)
+        error_msg = str(e)
+        if "API key" in error_msg or "invalid_api_key" in error_msg.lower() or "401" in error_msg or "your_openai_api_key" in error_msg.lower():
+            if "your_openai_api_key" in error_msg.lower() or "your_ope" in error_msg.lower():
+                error_display = "OpenAI API key is still set to placeholder value. Please edit backend/.env and replace 'your_openai_api_key_here' with your actual API key from https://platform.openai.com/api-keys"
+            else:
+                error_display = "OpenAI API key is missing or invalid. Please check your .env file."
+        else:
+            error_display = f"AI service error: {error_msg}"
+        
         return SummaryResponse(
             success=False,
-            error=f"AI service error: {str(e)}",
+            error=error_display,
             processing_time_ms=(time.time() - start_time) * 1000
         )
     except Exception as e:
         # Generic errors - log full error but return user-friendly message
         import logging
-        logging.error(f"Unexpected error processing transcript: {e}", exc_info=True)
+        import traceback
+        error_msg = str(e)
+        error_type = type(e).__name__
+        
+        # Log full error with traceback
+        logging.error(f"Unexpected error processing transcript: {error_type}: {error_msg}", exc_info=True)
+        
+        # Provide more helpful error messages for common issues
+        if "API key" in error_msg or "OPENAI_API_KEY" in error_msg or "api_key" in error_msg.lower() or "invalid_api_key" in error_msg.lower() or "401" in error_msg:
+            if "your_openai_api_key" in error_msg.lower() or "your_ope" in error_msg.lower():
+                error_display = "OpenAI API key is still set to placeholder value. Please edit backend/.env and replace 'your_openai_api_key_here' with your actual API key from https://platform.openai.com/api-keys"
+            else:
+                error_display = "OpenAI API key is missing or invalid. Please check your .env file and ensure OPENAI_API_KEY is set correctly."
+        elif "rate limit" in error_msg.lower() or "rate_limit" in error_msg.lower():
+            error_display = "OpenAI API rate limit exceeded. Please try again later."
+        elif "insufficient_quota" in error_msg.lower() or "quota" in error_msg.lower():
+            error_display = "OpenAI API quota exceeded. Please check your account billing and credits."
+        elif "authentication" in error_msg.lower() or "unauthorized" in error_msg.lower():
+            error_display = "OpenAI API authentication failed. Please check your API key is correct."
+        elif "connection" in error_msg.lower() or "timeout" in error_msg.lower():
+            error_display = f"Connection error: {error_msg}. Please check your internet connection."
+        elif "sentence-transformers" in error_msg.lower() or "faiss" in error_msg.lower() or "rag dependencies" in error_msg.lower():
+            error_display = "RAG dependencies not installed. Install with: pip install sentence-transformers faiss-cpu. Note: RAG is optional - uncheck 'Use RAG' to use the system without it."
+        else:
+            # Show actual error in development mode for debugging
+            error_display = f"Error ({error_type}): {error_msg}"
+            # For production, you might want to use: "An unexpected error occurred. Please try again."
+        
         return SummaryResponse(
             success=False,
-            error="An unexpected error occurred while processing the transcript. Please try again.",
+            error=error_display,
             processing_time_ms=(time.time() - start_time) * 1000
         )
 
@@ -117,6 +155,70 @@ async def summarize_meeting(input_data: MeetingInput) -> SummaryResponse:
 async def health_check():
     """Health check endpoint."""
     return {"status": "healthy", "service": "meeting-summary-generator"}
+
+
+@router.post("/debug/retrieved-chunks")
+async def get_retrieved_chunks(input_data: MeetingInput):
+    """
+    Debug endpoint to view RAG-retrieved chunks for a transcript.
+    
+    This endpoint helps understand what chunks RAG retrieves for different extraction types.
+    Useful for debugging and understanding RAG behavior.
+    
+    Args:
+        input_data: MeetingInput with transcript and use_rag=True
+        
+    Returns:
+        Dict with retrieved chunks for each extraction type
+    """
+    if not input_data.use_rag:
+        raise HTTPException(
+            status_code=400,
+            detail="use_rag must be True to retrieve chunks"
+        )
+    
+    is_valid, error_msg = validate_transcript(input_data.transcript)
+    if not is_valid:
+        raise HTTPException(status_code=400, detail=error_msg)
+    
+    try:
+        service = get_ai_service()
+        
+        # Initialize RAG
+        service._initialize_rag_if_needed(input_data.transcript, use_rag=True)
+        
+        if not service.rag_pipeline:
+            raise HTTPException(
+                status_code=500,
+                detail="RAG pipeline not initialized"
+            )
+        
+        # Get chunks for each extraction type
+        results = {}
+        for extraction_type in ["topics", "decisions", "action_items", "deferred_items"]:
+            chunks = service.rag_pipeline.get_chunks_for_extraction(extraction_type, top_k=5)
+            results[extraction_type] = [
+                {
+                    "chunk_id": result['chunk'].chunk_id,
+                    "speaker": result['chunk'].speaker,
+                    "text": result['chunk'].text,
+                    "score": result['score'],
+                    "metadata": result['metadata']
+                }
+                for result in chunks
+            ]
+        
+        return {
+            "transcript_length": len(input_data.transcript),
+            "total_chunks": len(service.rag_pipeline.get_all_chunks()),
+            "retrieved_chunks": results
+        }
+    
+    except Exception as e:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Error retrieving chunks: {str(e)}"
+        )
 
 
 @router.post("/summarize/regenerate-section")
@@ -157,28 +259,28 @@ async def regenerate_section(request: RegenerateSectionRequest):
         # Use dedicated extractors for independent regeneration
         # This ensures proper isolation - regenerating one section doesn't affect others
         if request.section == "topics":
-            topics = service.extract_topics(request.transcript)
+            topics = service.extract_topics(request.transcript, use_rag=request.use_rag)
             return {
                 "section": request.section,
                 "data": [topic.model_dump() for topic in topics]
             }
         
         elif request.section == "decisions_made":
-            decisions = service.extract_decisions(request.transcript)
+            decisions = service.extract_decisions(request.transcript, use_rag=request.use_rag)
             return {
                 "section": request.section,
                 "data": [decision.model_dump() for decision in decisions]
             }
         
         elif request.section == "deferred_items":
-            deferred = service.extract_deferred_items(request.transcript)
+            deferred = service.extract_deferred_items(request.transcript, use_rag=request.use_rag)
             return {
                 "section": request.section,
                 "data": [item.model_dump() for item in deferred]
             }
         
         elif request.section == "action_items":
-            action_items = service.extract_action_items(request.transcript)
+            action_items = service.extract_action_items(request.transcript, use_rag=request.use_rag)
             return {
                 "section": request.section,
                 "data": [item.model_dump() for item in action_items]

@@ -4,7 +4,6 @@ Uses separate extractors for each section to enable independent regeneration.
 """
 import json
 import os
-import time
 from pathlib import Path
 from typing import Dict, Any, Optional, List
 from dotenv import load_dotenv
@@ -26,6 +25,7 @@ from app.services.extractors.decision_extractor import DecisionExtractor
 from app.services.extractors.action_item_extractor import ActionItemExtractor
 from app.services.extractors.executive_summary_extractor import ExecutiveSummaryExtractor
 from app.services.extractors.deferred_extractor import DeferredExtractor
+from app.services.rag.rag_pipeline import RAGPipeline
 
 
 class AIService:
@@ -60,14 +60,18 @@ class AIService:
         self.client = OpenAI(**client_kwargs)
         self.prompt_service = PromptService()
         
+        # RAG pipeline (initialized lazily when needed)
+        self.rag_pipeline: Optional[RAGPipeline] = None
+        
         # Initialize extractors (modular architecture for independent regeneration)
         # Each extractor is independent, enabling partial regeneration and better error isolation
         # Hallucination safeguard: Evidence validation happens in each extractor
+        # Extractors will be updated with RAG pipeline when RAG is enabled
         self.executive_summary_extractor = ExecutiveSummaryExtractor(self)
-        self.topic_extractor = TopicExtractor(self)
-        self.decision_extractor = DecisionExtractor(self)
-        self.deferred_extractor = DeferredExtractor(self)
-        self.action_item_extractor = ActionItemExtractor(self)
+        self.topic_extractor = TopicExtractor(self, rag_pipeline=None)
+        self.decision_extractor = DecisionExtractor(self, rag_pipeline=None)
+        self.deferred_extractor = DeferredExtractor(self, rag_pipeline=None)
+        self.action_item_extractor = ActionItemExtractor(self, rag_pipeline=None)
     
     def _call_llm(
         self,
@@ -107,7 +111,15 @@ class AIService:
             response = self.client.chat.completions.create(**params)
             return response.choices[0].message.content
         except Exception as e:
-            raise RuntimeError(f"AI service error: {str(e)}")
+            error_msg = str(e)
+            # Provide more helpful error for API key issues
+            if "401" in error_msg or "invalid_api_key" in error_msg.lower() or "your_openai_api_key" in error_msg.lower():
+                raise RuntimeError(
+                    f"OpenAI API key is invalid or not set. "
+                    f"Please edit backend/.env and set OPENAI_API_KEY to your actual API key. "
+                    f"Get your key from: https://platform.openai.com/api-keys"
+                )
+            raise RuntimeError(f"AI service error: {error_msg}")
     
     def _parse_json_response(self, response: str) -> Dict[str, Any]:
         """Parse JSON response with error handling."""
@@ -125,7 +137,51 @@ class AIService:
         except json.JSONDecodeError as e:
             raise ValueError(f"Failed to parse AI response as JSON: {str(e)}\nResponse: {response[:200]}")
     
-    def extract_summary(self, transcript: str) -> MeetingSummary:
+    def _initialize_rag_if_needed(self, transcript: str, use_rag: bool = False):
+        """
+        Initialize RAG pipeline if needed.
+        
+        Args:
+            transcript: Meeting transcript
+            use_rag: Whether to enable RAG
+        """
+        if use_rag:
+            try:
+                if self.rag_pipeline is None:
+                    self.rag_pipeline = RAGPipeline()
+                
+                # Initialize with transcript
+                self.rag_pipeline.initialize(transcript)
+                
+                # Update extractors with RAG pipeline
+                self.topic_extractor = TopicExtractor(self, rag_pipeline=self.rag_pipeline)
+                self.decision_extractor = DecisionExtractor(self, rag_pipeline=self.rag_pipeline)
+                self.deferred_extractor = DeferredExtractor(self, rag_pipeline=self.rag_pipeline)
+                self.action_item_extractor = ActionItemExtractor(self, rag_pipeline=self.rag_pipeline)
+            except ImportError as e:
+                # RAG dependencies not available - fall back to non-RAG
+                import logging
+                logging.warning(f"RAG requested but dependencies not available: {e}. Falling back to non-RAG mode.")
+                self.rag_pipeline = None
+                self.topic_extractor = TopicExtractor(self, rag_pipeline=None)
+                self.decision_extractor = DecisionExtractor(self, rag_pipeline=None)
+                self.deferred_extractor = DeferredExtractor(self, rag_pipeline=None)
+                self.action_item_extractor = ActionItemExtractor(self, rag_pipeline=None)
+                # Re-raise with helpful message
+                raise ImportError(
+                    f"RAG dependencies not installed. {str(e)}\n"
+                    "Install with: pip install sentence-transformers faiss-cpu\n"
+                    "Note: RAG is optional - you can use the system without it by leaving 'Use RAG' unchecked."
+                )
+        else:
+            # Disable RAG - use extractors without RAG
+            self.rag_pipeline = None
+            self.topic_extractor = TopicExtractor(self, rag_pipeline=None)
+            self.decision_extractor = DecisionExtractor(self, rag_pipeline=None)
+            self.deferred_extractor = DeferredExtractor(self, rag_pipeline=None)
+            self.action_item_extractor = ActionItemExtractor(self, rag_pipeline=None)
+    
+    def extract_summary(self, transcript: str, use_rag: bool = False) -> MeetingSummary:
         """
         Extract complete summary using modular extractors.
         
@@ -134,35 +190,28 @@ class AIService:
         - Decision classification (decisions made vs deferred)
         - Evidence-first extraction (hallucination prevention)
         - Confidence alignment (high=direct quote, medium=implication, low=inference)
+        - Optional RAG for evidence retrieval and grounding
         
         This method uses separate extractors for each section, enabling:
         - Independent regeneration of sections (cost savings)
         - Better error isolation
         - Evidence validation per section
+        - RAG-based chunk retrieval (when enabled)
         
         Args:
             transcript: Raw meeting transcript text
+            use_rag: Enable RAG for evidence retrieval (optional, disabled by default)
             
         Returns:
             MeetingSummary object with extracted information and evidence
         """
-        # Extract each section independently using dedicated extractors
-        # This modular approach allows partial regeneration without affecting other sections
-        # Order: Executive summary first (for CTO-level overview), then detailed sections
+        # Initialize RAG if needed
+        self._initialize_rag_if_needed(transcript, use_rag=use_rag)
         
-        # Hallucination safeguard: Each extractor validates evidence independently
-        # If any extractor fails, we continue with others (error isolation)
-        # Extract each section with error isolation
+        # Extract each section independently with error isolation
         # If one extractor fails, others continue (graceful degradation)
-        # This ensures partial results are still returned even if some sections fail
-        
-        # Import logging at module level would be better, but keeping here for now
         import logging
         logger = logging.getLogger(__name__)
-        
-        # Extract each section with error isolation
-        # If one extractor fails, others continue (graceful degradation)
-        # This ensures partial results are still returned even if some sections fail
         try:
             executive_summary = self.executive_summary_extractor.extract(transcript)
         except Exception as e:
@@ -202,7 +251,7 @@ class AIService:
             action_items=action_items
         )
     
-    def extract_topics(self, transcript: str) -> List[Topic]:
+    def extract_topics(self, transcript: str, use_rag: bool = False) -> List[Topic]:
         """
         Extract only topics. Used for partial regeneration.
         
@@ -213,44 +262,52 @@ class AIService:
         
         Args:
             transcript: Raw meeting transcript text
+            use_rag: Enable RAG for evidence retrieval (optional)
             
         Returns:
             List of Topic objects
         """
+        self._initialize_rag_if_needed(transcript, use_rag=use_rag)
         return self.topic_extractor.extract(transcript)
     
-    def extract_decisions(self, transcript: str) -> List[Decision]:
+    def extract_decisions(self, transcript: str, use_rag: bool = False) -> List[Decision]:
         """
         Extract only decisions. Used for partial regeneration.
         
         Args:
             transcript: Raw meeting transcript text
+            use_rag: Enable RAG for evidence retrieval (optional)
             
         Returns:
             List of Decision objects with evidence
         """
+        self._initialize_rag_if_needed(transcript, use_rag=use_rag)
         return self.decision_extractor.extract(transcript)
     
-    def extract_action_items(self, transcript: str) -> List[ActionItem]:
+    def extract_action_items(self, transcript: str, use_rag: bool = False) -> List[ActionItem]:
         """
         Extract only action items. Used for partial regeneration.
         
         Args:
             transcript: Raw meeting transcript text
+            use_rag: Enable RAG for evidence retrieval (optional)
             
         Returns:
             List of ActionItem objects with evidence
         """
+        self._initialize_rag_if_needed(transcript, use_rag=use_rag)
         return self.action_item_extractor.extract(transcript)
     
-    def extract_deferred_items(self, transcript: str) -> List[DeferredItem]:
+    def extract_deferred_items(self, transcript: str, use_rag: bool = False) -> List[DeferredItem]:
         """
         Extract only deferred items. Used for partial regeneration.
         
         Args:
             transcript: Raw meeting transcript text
+            use_rag: Enable RAG for evidence retrieval (optional)
             
         Returns:
             List of DeferredItem objects with evidence
         """
+        self._initialize_rag_if_needed(transcript, use_rag=use_rag)
         return self.deferred_extractor.extract(transcript)

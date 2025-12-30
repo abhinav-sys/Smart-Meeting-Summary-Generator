@@ -1,6 +1,7 @@
 {
   "success": true,
   "summary": {
+    "executive_summary": [],
     "topics": [
       {
         "topic": "Q4 Budget Review",
@@ -35,6 +36,7 @@
         "confidence": "high"
       }
     ],
+    "deferred_items": [],
     "action_items": [
       {
         "description": "Finalize hiring plan for engineering team",

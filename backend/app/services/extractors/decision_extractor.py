@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 class DecisionExtractor(BaseExtractor):
     """Extracts decisions from meeting transcript with strict evidence requirements."""
     
-    def __init__(self, ai_service: "AIService"):
+    def __init__(self, ai_service: "AIService", rag_pipeline=None):
+        super().__init__(rag_pipeline=rag_pipeline)
         self.ai_service = ai_service
         self.prompt_service = PromptService()
     
@@ -31,7 +32,26 @@ class DecisionExtractor(BaseExtractor):
         Returns:
             List of Decision objects with evidence and confidence
         """
-        prompt = self.prompt_service.get_decisions_prompt(transcript)
+        # Get RAG context if enabled
+        rag_context = self._get_rag_context("decisions", top_k=5)
+        
+        # Use RAG context if available, otherwise use full transcript
+        context_for_prompt = rag_context if rag_context else transcript
+        
+        prompt = self.prompt_service.get_decisions_prompt(context_for_prompt)
+        
+        # Add RAG instruction if using RAG
+        if rag_context:
+            prompt = f"""IMPORTANT: You are working with RETRIEVED CHUNKS from the transcript, not the full transcript.
+            
+Retrieved chunks (use ONLY these):
+{rag_context}
+
+CRITICAL: Only extract decisions that are EXPLICITLY stated in the retrieved chunks above.
+Do not infer or combine information from different chunks unless they are clearly related.
+If a decision is not clearly stated in the retrieved chunks, do not include it.
+
+{prompt}"""
         
         response_text = self.ai_service._call_llm(
             system_prompt=self.prompt_service.SYSTEM_PROMPT,
@@ -78,12 +98,17 @@ class DecisionExtractor(BaseExtractor):
             if "inferred" in extraction_rule.lower() and confidence == "high":
                 confidence = "medium"  # Logical consistency fix - prevents "high confidence + inferred" contradiction
             
+            # Find chunk metadata if RAG enabled
+            chunk_metadata = self._find_chunk_for_evidence(evidence)
+            
             decision = Decision(
                 decision=decision_data["decision"],
                 evidence=evidence,
                 context=decision_data.get("context"),
                 confidence=confidence,
-                extraction_rule=extraction_rule
+                extraction_rule=extraction_rule,
+                chunk_id=chunk_metadata['chunk_id'] if chunk_metadata else None,
+                speaker=chunk_metadata['speaker'] if chunk_metadata else None
             )
             decisions.append(decision)
         

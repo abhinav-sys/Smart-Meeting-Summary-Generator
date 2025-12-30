@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import './MeetingInput.css'
 
-function MeetingInput({ onSummarize, loading }) {
+function MeetingInput({ onSummarize, loading, useRAG, onRAGToggle }) {
   const [transcript, setTranscript] = useState('')
   const [sampleLoaded, setSampleLoaded] = useState(false)
 
@@ -51,14 +51,25 @@ Meeting ended at 3:30 PM.`
       <form onSubmit={handleSubmit}>
         <div className="input-header">
           <label htmlFor="transcript">Meeting Transcript / Notes</label>
-          <button
-            type="button"
-            onClick={loadSample}
-            className="sample-button"
-            disabled={sampleLoaded}
-          >
-            {sampleLoaded ? 'Sample Loaded' : 'Load Sample'}
-          </button>
+          <div className="header-buttons">
+            <button
+              type="button"
+              onClick={loadSample}
+              className="sample-button"
+              disabled={sampleLoaded}
+            >
+              {sampleLoaded ? 'Sample Loaded' : 'Load Sample'}
+            </button>
+            <label className="rag-toggle">
+              <input
+                type="checkbox"
+                checked={useRAG}
+                onChange={(e) => onRAGToggle(e.target.checked)}
+                disabled={loading}
+              />
+              <span>Use RAG</span>
+            </label>
+          </div>
         </div>
         
         <textarea

@@ -1,270 +1,140 @@
 # System Architecture
 
-## High-Level Architecture
+## High-Level Design
 
 ```
 ┌─────────────────────────────────────────────────────────────┐
 │                        Frontend Layer                        │
-│  React + Vite (Port 5173)                                    │
+│  React + Vite                                                │
 │  - MeetingInput Component                                    │
 │  - SummaryDisplay Component                                  │
-│  - Section Regeneration UI                                   │
 └───────────────────────┬─────────────────────────────────────┘
-                        │ HTTP/REST API
-                        │ (JSON)
+                        │ HTTP/REST
                         ▼
 ┌─────────────────────────────────────────────────────────────┐
 │                      Backend API Layer                        │
 │  FastAPI (Port 8000)                                         │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │  API Routes (routes.py)                              │   │
-│  │  - POST /api/summarize                                │   │
-│  │  - POST /api/summarize/regenerate-section            │   │
-│  │  - GET /api/health                                    │   │
-│  └───────────────┬──────────────────────────────────────┘   │
-│                  │                                           │
-│  ┌───────────────▼──────────────────────────────────────┐   │
-│  │  Validation Layer (validators.py)                   │   │
-│  │  - Input sanitization                                │   │
-│  │  - Length validation                                 │   │
-│  └───────────────┬──────────────────────────────────────┘   │
-└──────────────────┼───────────────────────────────────────────┘
-                   │
-                   ▼
+│  - POST /api/summarize                                       │
+│  - POST /api/summarize/regenerate-section                   │
+└───────────────────────┬─────────────────────────────────────┘
+                        │
+                        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                      Service Layer                            │
-│  ┌──────────────────────────────────────────────────────┐   │
-│  │  AI Service (ai_service.py)                          │   │
-│  │  - LLM integration                                    │   │
-│  │  - Response parsing                                   │   │
-│  │  - Error handling                                     │   │
-│  └───────────────┬──────────────────────────────────────┘   │
-│                  │                                           │
-│  ┌───────────────▼──────────────────────────────────────┐   │
-│  │  Prompt Service (prompt_service.py)                  │   │
-│  │  - Topic extraction prompts                          │   │
-│  │  - Decision extraction prompts                       │   │
-│  │  - Action item extraction prompts                    │   │
-│  │  - Combined prompt for efficiency                   │   │
-│  └──────────────────────────────────────────────────────┘   │
-└──────────────────┬───────────────────────────────────────────┘
-                   │
-                   ▼
+│                  Modular Extraction Layer                     │
+│  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐      │
+│  │Topic         │  │Decision      │  │Action Item   │      │
+│  │Extractor     │  │Extractor     │  │Extractor     │      │
+│  └──────────────┘  └──────────────┘  └──────────────┘      │
+│       │                  │                  │               │
+│       └──────────────────┴──────────────────┘               │
+│                    Evidence Validation                        │
+└───────────────────────┬─────────────────────────────────────┘
+                        │
+                        ▼
 ┌─────────────────────────────────────────────────────────────┐
-│                      AI Model Layer                           │
+│              Optional RAG Pipeline (if enabled)              │
+│  Transcript → Chunk → Embed → Retrieve → Extract             │
+└───────────────────────┬─────────────────────────────────────┘
+                        │
+                        ▼
+┌─────────────────────────────────────────────────────────────┐
+│                    AI Service Layer                           │
 │  OpenAI GPT-4o-mini                                          │
-│  - Structured JSON output                                     │
-│  - Low temperature (0.1) for consistency                     │
-│  - Hallucination prevention                                  │
 └─────────────────────────────────────────────────────────────┘
 ```
 
-## Data Flow
+## RAG Flow (Optional)
 
-### 1. Summary Generation Flow
+RAG is used for **evidence retrieval and grounding**, not content generation. When enabled:
 
-```
-User Input (Transcript)
-    │
-    ▼
-Frontend: MeetingInput Component
-    │
-    ▼
-POST /api/summarize
-    │
-    ▼
-Backend: Validation (length, format)
-    │
-    ▼
-AI Service: extract_summary()
-    │
-    ├─► Prompt Service: get_combined_prompt()
-    │
-    ▼
-OpenAI API: GPT-4o-mini
-    │
-    ▼
-AI Service: Parse JSON response
-    │
-    ▼
-Pydantic Models: Validate structure
-    │
-    ▼
-API Response: SummaryResponse
-    │
-    ▼
-Frontend: SummaryDisplay Component
-    │
-    ▼
-User: View structured summary
-```
+### 1. Chunking (`chunker.py`)
+- Splits transcript by speaker turns
+- Merges adjacent turns into chunks of 150–300 tokens
+- Assigns metadata: `chunk_id`, `speaker`, `start_index`, `end_index`
 
-### 2. Section Regeneration Flow
+### 2. Embedding (`embedder.py`)
+- Uses `sentence-transformers` (all-MiniLM-L6-v2)
+- Generates 384-dimensional vectors for each chunk
+- Normalizes embeddings for cosine similarity
 
-```
-User: Click "Regenerate" on a section
-    │
-    ▼
-Frontend: SummaryDisplay Component
-    │
-    ▼
-POST /api/summarize/regenerate-section
-    │
-    ├─► Body: {transcript, section}
-    │
-    ▼
-Backend: Validate section type
-    │
-    ▼
-AI Service: Targeted extraction
-    │
-    ├─► Prompt Service: get_{section}_prompt()
-    │
-    ▼
-OpenAI API: Single section extraction
-    │
-    ▼
-API Response: {section, data}
-    │
-    ▼
-Frontend: Update specific section
-```
+### 3. Retrieval (`retriever.py`)
+- Stores embeddings in FAISS index (local, in-memory)
+- For each extraction type, generates focused query:
+  - Topics: "main topics and agenda items discussed"
+  - Decisions: "decisions made and approvals"
+  - Action Items: "tasks assigned and action items"
+- Returns top-k relevant chunks (default: 5)
+
+### 4. Extraction
+- LLM receives **only retrieved chunks** (not full transcript)
+- Instructed to extract strictly from provided chunks
+- Each extraction includes `chunk_id` and `speaker` for traceability
+
+### Why RAG Improves Correctness
+
+For 20–30 minute meetings:
+- **Focus**: Retrieval narrows context to relevant sections, reducing noise
+- **Grounding**: LLM cannot infer beyond retrieved chunks, preventing hallucinations
+- **Traceability**: `chunk_id` and `speaker` metadata link every extraction to source
+- **Scalability**: Efficient for long transcripts without full-context API calls
+
+### RAG + Evidence Validation
+
+RAG and evidence validation work together:
+1. RAG retrieves relevant chunks (semantic search)
+2. LLM extracts from retrieved chunks only
+3. Evidence validation verifies extracted quotes exist in transcript
+4. Confidence levels reflect extraction certainty
+
+This dual-layer approach ensures both semantic relevance (RAG) and exact quote verification (validation).
 
 ## Component Responsibilities
 
-### Backend Components
+### Backend
 
-#### `main.py`
-- FastAPI application initialization
-- CORS middleware configuration
-- Route registration
+**`main.py`**: FastAPI app initialization, CORS configuration
 
-#### `api/routes.py`
-- HTTP endpoint definitions
-- Request/response handling
-- Error handling and status codes
+**`api/routes.py`**: HTTP endpoints, request/response handling, error handling
 
-#### `services/ai_service.py`
-- LLM API integration (OpenAI)
-- Response parsing and validation
-- Error handling for AI calls
-- Temperature and parameter management
+**`services/ai_service.py`**: LLM integration, RAG pipeline orchestration, extractor management
 
-#### `services/prompt_service.py`
-- Prompt template generation
-- Hallucination prevention instructions
-- Section-specific prompts
-- Combined prompt for efficiency
+**`services/extractors/`**: Modular extractors (topics, decisions, action items, executive summary, deferred)
 
-#### `models/schemas.py`
-- Pydantic data models
-- Input validation
-- Output structure definition
-- Type safety
+**`services/rag/`**: RAG pipeline (chunker, embedder, retriever, orchestrator)
 
-#### `utils/validators.py`
-- Input sanitization
-- Length validation
-- Format checking
+**`models/schemas.py`**: Pydantic models with evidence fields, confidence levels, chunk metadata
 
-### Frontend Components
+**`utils/validators.py`**: Input validation and sanitization
 
-#### `App.jsx`
-- Main application component
-- State management (summary, loading, error)
-- API call orchestration
-- Transcript storage
+**`utils/deduplication.py`**: Decision deduplication (85% similarity threshold)
 
-#### `MeetingInput.jsx`
-- Text input for transcripts
-- Sample data loading
-- Form submission handling
+**`utils/explainability.py`**: Extraction rule generation
 
-#### `SummaryDisplay.jsx`
-- Summary visualization
-- Section-level regeneration UI
-- JSON output display
-- Edit workflow support
+### Frontend
+
+**`App.jsx`**: State management, API orchestration
+
+**`MeetingInput.jsx`**: Transcript input, RAG toggle
+
+**`SummaryDisplay.jsx`**: Summary visualization, section regeneration UI
 
 ## Design Patterns
 
-### 1. Service Layer Pattern
-- Business logic separated from API routes
-- Easy to test and mock
-- Clear separation of concerns
+- **Service Layer**: Business logic separated from API routes
+- **Strategy Pattern**: Different extraction strategies per section
+- **Template Method**: Consistent prompt structure across extractors
+- **Dependency Injection**: Extractors receive RAG pipeline optionally
 
-### 2. Dependency Injection (Future)
-- Currently using singleton pattern
-- Can be upgraded to proper DI for testing
+## Scalability
 
-### 3. Strategy Pattern (Implicit)
-- Different prompt strategies for different sections
-- Easy to add new extraction types
+- **Stateless API**: Horizontal scaling ready
+- **Modular Extractors**: Can be parallelized
+- **Optional RAG**: Local embeddings (no external dependencies)
+- **Future**: Redis caching, PostgreSQL for history, persistent vector store
 
-### 4. Template Method Pattern
-- Prompt templates with consistent structure
-- Reusable across different extraction types
+## Error Handling
 
-## Scalability Considerations
-
-### Horizontal Scaling
-- Stateless API design
-- No session storage
-- Can run multiple instances behind load balancer
-
-### Vertical Scaling
-- Async FastAPI for concurrent requests
-- Efficient prompt design (single API call for full summary)
-
-### Future Enhancements
-- **Caching**: Redis for transcript/summary caching
-- **Queue System**: Celery for async processing of long transcripts
-- **Database**: PostgreSQL for meeting history and RAG
-- **Vector Store**: For semantic search in past meetings
-
-## Security Considerations
-
-### Current Implementation
-- Input validation and sanitization
-- Environment variable for API keys
-- CORS configuration
-
-### Production Recommendations
-- Rate limiting
-- Authentication/authorization
-- API key rotation
-- Input sanitization (XSS prevention)
-- HTTPS enforcement
-- Request logging and monitoring
-
-## Error Handling Strategy
-
-### Backend
-- Try-catch blocks around AI calls
-- Validation errors return 400
-- AI service errors return 500 with details
-- Graceful degradation
-
-### Frontend
-- Network error handling
-- User-friendly error messages
-- Loading states
-- Retry mechanisms (future)
-
-## Testing Strategy (Future)
-
-### Unit Tests
-- Prompt generation
-- Response parsing
-- Validation logic
-
-### Integration Tests
-- API endpoint testing
-- End-to-end flow testing
-- Mock AI responses
-
-### Hallucination Tests
-- Test with transcripts missing decisions
-- Verify null handling
-- Test edge cases
-
+- **Graceful Degradation**: If RAG fails, falls back to non-RAG extraction
+- **Evidence Validation**: Invalid extractions discarded
+- **Error Isolation**: One extractor failure doesn't affect others
+- **User-Friendly Messages**: Clear error messages for API key, validation, RAG dependency issues

@@ -9,6 +9,7 @@ function App() {
   const [error, setError] = useState(null)
   const [processingTime, setProcessingTime] = useState(null)
   const [currentTranscript, setCurrentTranscript] = useState('')
+  const [useRAG, setUseRAG] = useState(false)
 
   const handleSummarize = async (transcript) => {
     setLoading(true)
@@ -23,7 +24,7 @@ function App() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ transcript }),
+        body: JSON.stringify({ transcript, use_rag: useRAG }),
       })
 
       const data = await response.json()
@@ -51,7 +52,7 @@ function App() {
         headers: {
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({ transcript, section }),
+        body: JSON.stringify({ transcript, section, use_rag: useRAG }),
       })
 
       if (!response.ok) {
@@ -92,6 +93,8 @@ function App() {
         <MeetingInput 
           onSummarize={handleSummarize} 
           loading={loading}
+          useRAG={useRAG}
+          onRAGToggle={setUseRAG}
         />
 
         {error && (
